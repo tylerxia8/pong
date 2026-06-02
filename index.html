@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pong</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: "Segoe UI", Tahoma, sans-serif;
+    color: #fff;
+    user-select: none;
+  }
+  canvas {
+    background: #000;
+    border: 2px solid #fff;
+    touch-action: none;
+  }
+  #hint {
+    margin-top: 12px;
+    font-size: 14px;
+    color: #888;
+    text-align: center;
+    line-height: 1.5;
+  }
+  kbd {
+    background: #222;
+    border: 1px solid #555;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-family: monospace;
+  }
+</style>
+</head>
+<body>
+  <canvas id="game" width="800" height="500"></canvas>
+  <div id="hint">
+    Left: <kbd>W</kbd>/<kbd>S</kbd> &nbsp;•&nbsp; Right: <kbd>↑</kbd>/<kbd>↓</kbd> &nbsp;•&nbsp; <kbd>Space</kbd> to serve/pause &nbsp;•&nbsp; first to 11 wins
+  </div>
+
+<script>
+(function () {
+  "use strict";
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width;
+  const H = canvas.height;
+
+  // --- Game constants ---
+  const PADDLE_W = 12;
+  const PADDLE_H = 80;
+  const PADDLE_MARGIN = 24;
+  const PADDLE_SPEED = 460;      // px/sec
+  const BALL_SIZE = 12;
+  const BALL_SPEED_START = 320;  // px/sec
+  const BALL_SPEED_MAX = 760;
+  const BALL_SPEED_GAIN = 28;    // added per paddle hit
+  const MAX_BOUNCE_ANGLE = Math.PI / 3.2; // ~56 degrees
+  const WIN_SCORE = 11;
+
+  // --- State ---
+  const left = { x: PADDLE_MARGIN, y: H / 2 - PADDLE_H / 2, score: 0 };
+  const right = { x: W - PADDLE_MARGIN - PADDLE_W, y: H / 2 - PADDLE_H / 2, score: 0 };
+  const ball = { x: W / 2, y: H / 2, vx: 0, vy: 0, speed: BALL_SPEED_START };
+
+  const STATE = { SERVE: "serve", PLAY: "play", PAUSE: "pause", OVER: "over" };
+  let state = STATE.SERVE;
+  let serveDir = Math.random() < 0.5 ? -1 : 1; // who the ball goes toward
+  let winner = "";
+
+  const keys = Object.create(null);
+
+  // --- Input ---
+  document.addEventListener("keydown", function (e) {
+    const k = e.key.toLowerCase();
+    if (["arrowup", "arrowdown", " ", "spacebar"].includes(k) || k === "arrowleft" || k === "arrowright") {
+      e.preventDefault();
+    }
+    keys[k] = true;
+
+    if (k === " " || k === "spacebar") {
+      if (state === STATE.SERVE) {
+        launchBall();
+      } else if (state === STATE.PLAY) {
+        state = STATE.PAUSE;
+      } else if (state === STATE.PAUSE) {
+        state = STATE.PLAY;
+      } else if (state === STATE.OVER) {
+        resetMatch();
+      }
+    }
+  });
+  document.addEventListener("keyup", function (e) {
+    keys[e.key.toLowerCase()] = false;
+  });
+
+  // --- Logic ---
+  function resetBall() {
+    ball.x = W / 2;
+    ball.y = H / 2;
+    ball.vx = 0;
+    ball.vy = 0;
+    ball.speed = BALL_SPEED_START;
+  }
+
+  function launchBall() {
+    // Serve at a mild random vertical angle toward serveDir.
+    const angle = (Math.random() * 2 - 1) * (Math.PI / 6); // ±30°
+    ball.speed = BALL_SPEED_START;
+    ball.vx = Math.cos(angle) * ball.speed * serveDir;
+    ball.vy = Math.sin(angle) * ball.speed;
+    state = STATE.PLAY;
+  }
+
+  function resetMatch() {
+    left.score = 0;
+    right.score = 0;
+    left.y = right.y = H / 2 - PADDLE_H / 2;
+    winner = "";
+    resetBall();
+    serveDir = Math.random() < 0.5 ? -1 : 1;
+    state = STATE.SERVE;
+  }
+
+  function pointScored(scorer) {
+    scorer.score++;
+    if (scorer.score >= WIN_SCORE) {
+      winner = scorer === left ? "Left player" : "Right player";
+      state = STATE.OVER;
+      resetBall();
+      return;
+    }
+    resetBall();
+    // Loser serves next (ball travels toward the player who was just scored on).
+    serveDir = scorer === left ? 1 : -1;
+    state = STATE.SERVE;
+  }
+
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function movePaddles(dt) {
+    if (keys["w"]) left.y -= PADDLE_SPEED * dt;
+    if (keys["s"]) left.y += PADDLE_SPEED * dt;
+    if (keys["arrowup"]) right.y -= PADDLE_SPEED * dt;
+    if (keys["arrowdown"]) right.y += PADDLE_SPEED * dt;
+    left.y = clamp(left.y, 0, H - PADDLE_H);
+    right.y = clamp(right.y, 0, H - PADDLE_H);
+  }
+
+  function collidePaddle(paddle, isLeft) {
+    // Ball is a square of side BALL_SIZE; ball.x/ball.y is its center.
+    const half = BALL_SIZE / 2;
+    const within =
+      ball.y + half >= paddle.y &&
+      ball.y - half <= paddle.y + PADDLE_H;
+    if (!within) return false;
+
+    if (isLeft) {
+      const face = paddle.x + PADDLE_W;
+      if (ball.x - half <= face && ball.x - half >= paddle.x) {
+        ball.x = face + half;
+        reflect(paddle, 1);
+        return true;
+      }
+    } else {
+      const face = paddle.x;
+      if (ball.x + half >= face && ball.x + half <= paddle.x + PADDLE_W) {
+        ball.x = face - half;
+        reflect(paddle, -1);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function reflect(paddle, dir) {
+    // Angle depends on where the ball hit the paddle.
+    const relative = (ball.y - (paddle.y + PADDLE_H / 2)) / (PADDLE_H / 2);
+    const bounce = clamp(relative, -1, 1) * MAX_BOUNCE_ANGLE;
+    ball.speed = Math.min(ball.speed + BALL_SPEED_GAIN, BALL_SPEED_MAX);
+    ball.vx = dir * Math.cos(bounce) * ball.speed;
+    ball.vy = Math.sin(bounce) * ball.speed;
+  }
+
+  function updateBall(dt) {
+    ball.x += ball.vx * dt;
+    ball.y += ball.vy * dt;
+
+    const half = BALL_SIZE / 2;
+
+    // Top/bottom walls
+    if (ball.y - half <= 0) {
+      ball.y = half;
+      ball.vy = Math.abs(ball.vy);
+    } else if (ball.y + half >= H) {
+      ball.y = H - half;
+      ball.vy = -Math.abs(ball.vy);
+    }
+
+    // Paddles
+    if (ball.vx < 0) collidePaddle(left, true);
+    else if (ball.vx > 0) collidePaddle(right, false);
+
+    // Scoring
+    if (ball.x + half < 0) {
+      pointScored(right);
+    } else if (ball.x - half > W) {
+      pointScored(left);
+    }
+  }
+
+  function update(dt) {
+    movePaddles(dt);
+    if (state === STATE.PLAY) updateBall(dt);
+  }
+
+  // --- Rendering ---
+  function drawNet() {
+    ctx.fillStyle = "#444";
+    const dash = 14;
+    for (let y = 8; y < H; y += dash * 2) {
+      ctx.fillRect(W / 2 - 2, y, 4, dash);
+    }
+  }
+
+  function drawRect(x, y, w, h) {
+    ctx.fillRect(Math.round(x), Math.round(y), w, h);
+  }
+
+  function drawText(text, x, y, size, align) {
+    ctx.fillStyle = "#fff";
+    ctx.font = size + "px 'Segoe UI', Tahoma, sans-serif";
+    ctx.textAlign = align || "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(text, x, y);
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+
+    drawNet();
+
+    // Scores
+    drawText(String(left.score), W / 2 - 60, 64, 48);
+    drawText(String(right.score), W / 2 + 60, 64, 48);
+
+    // Paddles
+    ctx.fillStyle = "#fff";
+    drawRect(left.x, left.y, PADDLE_W, PADDLE_H);
+    drawRect(right.x, right.y, PADDLE_W, PADDLE_H);
+
+    // Ball
+    if (state === STATE.PLAY || state === STATE.PAUSE) {
+      drawRect(ball.x - BALL_SIZE / 2, ball.y - BALL_SIZE / 2, BALL_SIZE, BALL_SIZE);
+    }
+
+    // Overlays
+    if (state === STATE.SERVE) {
+      drawText("Press SPACE to serve", W / 2, H / 2 + 60, 24);
+    } else if (state === STATE.PAUSE) {
+      drawText("Paused", W / 2, H / 2 + 60, 28);
+    } else if (state === STATE.OVER) {
+      drawText(winner + " wins!", W / 2, H / 2 - 10, 36);
+      drawText("Press SPACE to play again", W / 2, H / 2 + 36, 22);
+    }
+  }
+
+  // --- Main loop (fixed-timestep accumulator) ---
+  let lastTime = 0;
+  let acc = 0;
+  const STEP = 1 / 120; // physics step
+
+  function frame(now) {
+    if (!lastTime) lastTime = now;
+    let dt = (now - lastTime) / 1000;
+    lastTime = now;
+    // Guard against huge jumps (e.g. tab refocus).
+    if (dt > 0.25) dt = 0.25;
+
+    acc += dt;
+    while (acc >= STEP) {
+      update(STEP);
+      acc -= STEP;
+    }
+
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
